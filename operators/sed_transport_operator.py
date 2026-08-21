@@ -20,6 +20,25 @@ DEPOSITION_POLY_COEFFS = num.array([
     -2.97363091e+02,   3.78936399e+01,   5.46546143e-01])
 
 
+def _polyval(coeffs, x):
+    """
+    Horner evaluation of ``coeffs`` at ``x``, accumulating in place.
+
+    num.polyval allocates two mesh-sized temporaries per coefficient. With
+    nine coefficients over a mesh-sized array that is the bulk of the cost
+    of deposition(). The operations are applied in the same order, so the
+    result is bit-for-bit identical.
+    """
+
+    out = num.zeros_like(x)
+
+    for c in coeffs:
+        out *= x
+        out += c
+
+    return out
+
+
 #===============================================================================
 # Erosion and sed transport operator
 #===============================================================================
@@ -351,7 +370,7 @@ class Sed_transport_operator(Operator):
 
         Z = self.settlingvelocity / (self.kappa * self.u_star[self.ind])
 
-        self.d_star = num.polyval(DEPOSITION_POLY_COEFFS, Z)
+        self.d_star = _polyval(DEPOSITION_POLY_COEFFS, Z)
 
         steep = Z > 4
         self.d_star[steep] = -20000 + 10000 * Z[steep]
