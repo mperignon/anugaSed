@@ -64,9 +64,9 @@ domain = Domain(filename_root + '.msh', evolved_quantities = evolved_quantities)
 #------------------------------------------------------------------------------
 
 # Print some stats about mesh and domain
-print 'Number of triangles = ', len(domain)
-print 'The extent is ', domain.get_extent()
-print domain.statistics()
+print('Number of triangles = ', len(domain))
+print('The extent is ', domain.get_extent())
+print(domain.statistics())
 
 
 domain.set_quantity('elevation', 
