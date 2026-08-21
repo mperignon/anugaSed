@@ -7,6 +7,19 @@ Download ANUGA from [https://github.com/GeoscienceAustralia/anuga_core](https://
 
 NOTE: The version of the operators on branch `master` is the latest working version. For the stable version of the operators described in the anugaSed documentation, look at branch `stable`.
 
+<br>
+
+------
+#### Requirements
+------
+
+* Python 3
+* NumPy and SciPy
+* A working install of ANUGA (`anuga_core`)
+
+The operators on `master` target Python 3, matching current ANUGA. The
+Python 2 version of the operators is preserved on branch `stable`.
+
 
 <br>
 
@@ -25,7 +38,7 @@ To find the path of the ANUGA package in your file system, open a Python interpr
 
 ```python
 import anuga
-print anuga.__path__
+print(anuga.__path__)
 ```
 
 <br>
@@ -37,6 +50,8 @@ print anuga.__path__
 In the basic installation, the files added to the *operators* directory of the ANUGA package are no longer linked to this GitHub repository.
 
 To keep the new operators under version control, run the `install.py` script with the `--link` flag.
+
+Both installation modes prompt before replacing operator files that already exist inside the ANUGA package. Pass `-y` to overwrite them without prompting.
 
 ##### What this does:
 Running the `install.py` script with the `--link` flag creates symbolic links within the *operators* directory of the ANUGA package that point to the files within *anugaSed/operators*. Any changes made to the operator files in *anugaSed/operators* will be seen by Python when using `import anuga` (including changes using `git`).

@@ -4,24 +4,18 @@ Vegetation operators
 
 import numpy as num
 
-from anuga import Domain
 from anuga import Quantity
 from anuga.operators.base_operator import Operator
 
-from math import sqrt, log
-from anuga.config import epsilon, g
-
 import anuga.utilities.log as log
-from anuga.config import netcdf_mode_r, netcdf_mode_w, netcdf_mode_a, \
-                            netcdf_float
+from anuga.config import netcdf_mode_r, netcdf_mode_w, netcdf_float
 
-import os
 from scipy.interpolate import NearestNDInterpolator
 
 #===============================================================================
 # Vegetation operator applying drag to the flow
 #===============================================================================
-class Vegetation_operator(Operator, object):
+class Vegetation_operator(Operator):
     """
     Vegetation operator that applies a drag on the flow due to the presence of veg
     """
@@ -32,81 +26,77 @@ class Vegetation_operator(Operator, object):
                  label = None,
                  logging = False,
                  verbose = False):
-                
+
         Operator.__init__(self, domain, description, label, logging, verbose)
-        
-        
+
+
         self.use_diffusivity = use_diffusivity
-            
+
         self.xmom = self.domain.quantities['xmomentum'].centroid_values
         self.ymom = self.domain.quantities['ymomentum'].centroid_values
         self.depth = self.domain.quantities['height'].centroid_values
         self.elev = self.domain.quantities['elevation'].centroid_values
-        
+
         self.num_cells = len(self.depth)
-        
+
         if self.use_diffusivity:
-        
+
             self.diffusivity = num.zeros((self.num_cells,))
-            self.mix_length = num.zeros((self.num_cells,))
-            
-            try:
-                diff = self.domain.get_quantity('diffusivity')
-            except:
+
+            if 'diffusivity' not in self.domain.quantities:
                 Quantity(domain, name='diffusivity', register=True)
-            
+
         self.domain.set_use_kinematic_viscosity(self.use_diffusivity)
 
         self.quantity_flag = False
-        
+
 
 
     def __call__(self):
         """
         Apply vegetation drag according to veg_diameter and veg_spacing quantities
         """
-        
+
         if not self.quantity_flag:
-            self.check_quantities()    
-        
+            self.check_quantities()
+
         if self.quantity_flag:
-        
+
             self.dt = self.get_timestep()
-        
+
             self.ind = (self.depth > 0.2) & (self.ad > 0)
             self.update_quantities()
-        
-        
-        
+
+
+
     def update_quantities(self):
         """
         Calculate the drag that vegetation imparts on the flow
         and update momentum quantities
         """
-    
-        if sum(self.ind)>0:
-        
+
+        if self.ind.any():
+
             self.depth_w = self.depth[self.ind]
             self.veg_d_w = self.veg_diameter[self.ind]
             self.veg_s_w = self.veg_spacing[self.ind]
             self.ad_w = self.ad[self.ind]
-        
+
             self.velocity, xvel, yvel = self.calculate_velocity()
-            
+
             if self.use_diffusivity:
-                self.mix_length[:] = 0
                 self.diffusivity[:] = 0
                 self.calculate_diffusivity()
-            
-                        
+
+
             # calculate discharge in the cell
             qcell = self.depth_w * self.velocity
-            
-            
+
+
             #update_velocity
             Fd_x = self.Cd_veg[self.ind] * xvel**2
             Fd_y = self.Cd_veg[self.ind] * yvel**2
-            
+
             dxv = num.sign(xvel) * num.abs(Fd_x) * self.dt
             dyv = num.sign(yvel) * num.abs(Fd_y) * self.dt
 
@@ -115,88 +105,97 @@ class Vegetation_operator(Operator, object):
 
             self.xmom[self.ind] = xvel_v
             self.ymom[self.ind] = yvel_v
-            
+
             self.domain.set_quantity('xmomentum', self.xmom, location='centroids')
             self.domain.set_quantity('ymomentum', self.ymom, location='centroids')
-            
+
             # calculate new depth from previous cell discharge
             self.velocity, xvel, yvel = self.calculate_velocity()
-            
+
             self.depth[self.ind] = qcell / self.velocity
             self.domain.set_quantity('height', self.depth, location='centroids')
-            
-            
-            
-                
+
+
+
+
 
     def calculate_velocity(self):
         """
         Calcultes the magnitude of the flow velocity using flux limiting, as described
         in section 16.5 of the ANUGA docs
         """
-        
+
         ho = 1e-6
-        
-        xvel = (self.xmom[self.ind] * self.depth_w) / (self.depth_w**2 + ho)
-        yvel = (self.ymom[self.ind] * self.depth_w) / (self.depth_w**2 + ho)
-        
-        U = num.sqrt(xvel**2. + yvel**2)
-        
+
+        denom = self.depth_w * self.depth_w + ho
+
+        xvel = (self.xmom[self.ind] * self.depth_w) / denom
+        yvel = (self.ymom[self.ind] * self.depth_w) / denom
+
+        U = num.sqrt(xvel * xvel + yvel * yvel)
+
         return U, xvel, yvel
 
 
-    
+
     def calculate_drag_coefficient(self):
         """
         Calculate the drag coefficient Cd as a function of ad using
         the curve fitted to Figure 6 in Nepf (1999)
         """
-        
-        self.Cd = (56.11 * self.ad**2
-                   - 15.28 * self.ad
-                   + 1.3
-                   - 0.0005465 / self.ad)
-        self.Cd[self.ad < 0.006] = 1.2
-        
-        self.Cd_veg = 0.5 * self.Cd * self.veg
-        
 
-        
+        # Cells below the cutoff take the constant value, so the fit is only
+        # evaluated above it. That also keeps the 1/ad term from dividing by
+        # zero on the (usually many) cells with no vegetation at all.
+        self.Cd = num.full(self.ad.shape, 1.2)
+
+        fitted = ~(self.ad < 0.006)
+        ad = self.ad[fitted]
+
+        self.Cd[fitted] = (56.11 * ad**2
+                           - 15.28 * ad
+                           + 1.3
+                           - 0.0005465 / ad)
+
+        self.Cd_veg = 0.5 * self.Cd * self.veg
+
+
+
     def calculate_diffusivity(self):
         """
         Calculates a value for the quantity diffusivity for use with
         kinematic viscosity operator.
-        
+
         Based on the formulation of Nepf (1999)
-        
+
         For all cells, the transition from mix_length = depth to a linear
         approximation of the mixing length happens at veg_spacing = depth,
         which is ad = diameter**2 / depth**2
         """
-        
+
         ad_deltaS = self.veg_d_w**2 / self.depth_w**2
-        
+
         mix_length_slope = (self.veg_d_w - self.depth_w) / (0.01 - ad_deltaS)
-        
+
         self.mix_length = (mix_length_slope * self.ad_w +
                           (self.depth_w - mix_length_slope * ad_deltaS))
-        
+
         ind = self.veg_s_w > self.depth_w
         self.mix_length[ind] = self.depth_w[ind]
-        
-        ind = self.ad_w > 0.01        
+
+        ind = self.ad_w > 0.01
         self.mix_length[ind] = self.veg_d_w[ind]
 
         # turbulent kinetic energy
         Cb = 0.001
         k = ((1 - self.ad_w) * Cb + (self.Cd[self.ind] * self.ad_w)**0.66) * self.velocity**2
-        
-        
+
+
         # total diffusivity
         self.diffusivity[self.ind] = (num.sqrt(k)**0.5 * self.mix_length +
                                       self.ad_w * self.velocity * self.veg_d_w)
-                    
-                    
+
+
         self.domain.quantities['diffusivity'].\
                 set_values(self.diffusivity, location = 'centroids')
 
@@ -206,72 +205,75 @@ class Vegetation_operator(Operator, object):
         """
         Check that the vegetation-related quantities have been created using
         sed_veg_quantity and calculate derived quantities.
-            
+
         Don't calculate drag if flag is not set to True
         """
-    
+
         try:
             self.veg_diameter = self.domain.quantities['veg_diameter'].centroid_values
             self.veg_spacing = self.domain.quantities['veg_spacing'].centroid_values
-            
-            self.veg = num.zeros(self.depth.shape)
-            self.veg[self.veg_spacing > 0] = (self.veg_diameter[self.veg_spacing > 0] /
-                                              self.veg_spacing[self.veg_spacing > 0]**2)
-                                              
-            self.ad = self.veg * self.veg_diameter
-            self.calculate_drag_coefficient()
-            
-            self.quantity_flag = True
-            
-        except:
-        
-            print 'Vegetation quantities not yet defined. Continuing without veg'
-            
-            
+
+        except KeyError:
+
+            print('Vegetation quantities not yet defined. Continuing without veg')
+            return
+
+        vegetated = self.veg_spacing > 0
+
+        self.veg = num.zeros(self.depth.shape)
+        self.veg[vegetated] = (self.veg_diameter[vegetated] /
+                               self.veg_spacing[vegetated]**2)
+
+        self.ad = self.veg * self.veg_diameter
+        self.calculate_drag_coefficient()
+
+        self.quantity_flag = True
+
+
 
     def set_veg_quantity(self, name_in, quantity_name=None, convert_file=True, save_file=False, load_interp=False):
         """
         Read raster file and sets a vegetation quantity.
-    
+
         Veg quantities are: veg_diameter
                             veg_spacing
-                            
-        The values in the rasters should be in meters.                  
+
+        The values in the rasters should be in meters.
         Assumes all NODATA values in raster are zero vegetation
-        
+
         Saves a (Nx3) .npy file of x,y,val of non-zero points on save_file
         """
-                                
+
         Quantity(self.domain, name=quantity_name, register=True)
         points = None
-    
+
         if load_interp:
-            print 'Veg Load: loading', name_in + '_interp.npy' 
+            print('Veg Load: loading', name_in + '_interp.npy')
             z_ = num.load(name_in + '_interp.npy')
-    
+
         else:
-        
+
             if convert_file:
-                print 'Veg Load: converting asc file', name_in + '.asc'
+                print('Veg Load: converting asc file', name_in + '.asc')
                 self.generic_asc2dem(name_in + '.asc', quantity_name=quantity_name)
                 points = self.generic_dem2npy(name_in + '.dem', quantity_name=quantity_name)
-        
+
             if points is None:
-                print 'Veg Load: loading', name_in + '.npy' 
+                print('Veg Load: loading', name_in + '.npy')
                 points = num.load(name_in + '.npy')
-            
-            
+
+
             interp = NearestNDInterpolator(points[:,0:2], points[:,2])
-        
+
             coord = self.domain.get_centroid_coordinates(absolute=True)
             z_ = interp( coord )
-            
+
             if save_file:
-                print 'Veg Load: saving interpolated file: ', name_in + '_interp.npy'
+                print('Veg Load: saving interpolated file: ', name_in + '_interp.npy')
                 num.save(name_in + '_interp.npy', z_)
-        
-        print 'Veg Load: setting quantity', quantity_name
-        self.domain.quantities[quantity_name].set_values(z_, location = 'centroids') 
+
+        print('Veg Load: setting quantity', quantity_name)
+        self.domain.quantities[quantity_name].set_values(z_, location = 'centroids')
 
 
 
@@ -309,13 +311,13 @@ class Vegetation_operator(Operator, object):
                   'verbose': verbose}
 
         if use_cache is True:
-            from caching import cache
+            from anuga.caching import cache
             result = cache(self._generic_dem2npy, name_in, kwargs,
                            dependencies = [name_in],
                            verbose = verbose)
 
         else:
-            result = apply(self._generic_dem2npy, [name_in], kwargs)
+            result = self._generic_dem2npy(name_in, **kwargs)
 
         return result
 
@@ -330,7 +332,6 @@ class Vegetation_operator(Operator, object):
         Internal function. See public function generic_dem2npy for details.
         """
 
-        import os
         from anuga.file.netcdf import NetCDFFile
 
         root = name_in[:-4]
@@ -344,10 +345,10 @@ class Vegetation_operator(Operator, object):
             name_in = intermediate
         elif name_in[-4:] != '.dem':
             raise IOError('Input file %s should be of type .asc or .dem.' % name_in)
-            
+
 
         # Get NetCDF
-        infile = NetCDFFile(name_in, netcdf_mode_r) 
+        infile = NetCDFFile(name_in, netcdf_mode_r)
 
         if verbose: log.critical('Reading raster from %s' % (name_in))
 
@@ -369,37 +370,38 @@ class Vegetation_operator(Operator, object):
         #========================================
         # Do the preceeding with numpy
         #========================================
-        y = num.arange(nrows,dtype=num.float)
+        y = num.arange(nrows,dtype=float)
         y = yllcorner + (nrows-1)*cellsize - y*cellsize
 
-        x = num.arange(ncols,dtype=num.float)
+        x = num.arange(ncols,dtype=float)
         x = xllcorner + x*cellsize
 
-        xx,yy = num.meshgrid(x,y)
-        xx = xx.flatten()
-        yy = yy.flatten()
-    
-        flag = num.logical_and(num.logical_and((xx <= easting_max),(xx >= easting_min)),
-                               num.logical_and((yy <= northing_max),(yy >= northing_min)))
+        # The bounding-box test is separable, so it can be applied to the two
+        # coordinate vectors instead of to a full nrows x ncols meshgrid. For
+        # a large raster that avoids allocating several grid-sized temporaries.
+        row_keep = (y <= northing_max) & (y >= northing_min)
+        col_keep = (x <= easting_max) & (x >= easting_min)
 
-        dem = dem_elevation[:].flatten()
+        y = y[row_keep]
+        x = x[col_keep]
 
-        id = num.where(flag)[0]
-        xx = xx[id]
-        yy = yy[id]
-        dem = dem[id]
+        dem = num.asarray(dem_elevation[:])[num.ix_(row_keep, col_keep)]
 
-        data_flag = dem != NODATA_value
-        data_id = num.where(data_flag)
-         
-        points =  num.zeros((len(data_id[0]),3))
-        points[:,0] =   xx[data_id] - easting_min
-        points[:,1] = yy[data_id] - northing_min
-        points[:,2] = dem[data_id]
-        
-        
-        x_ = num.arange(0, num.ceil(points[:,0].max()))
-        y_ = num.arange(0, num.ceil(points[:,1].max()))
+        infile.close()
+
+        rows, cols = num.nonzero(dem != NODATA_value)
+
+        points = num.zeros((len(rows), 3))
+        points[:,0] = x[cols] - easting_min
+        points[:,1] = y[rows] - northing_min
+        points[:,2] = dem[rows, cols]
+
+
+        # +1 so that the grid covers the largest coordinate: a point at
+        # x = 1124.0 rounds to column index 1124, which arange(0, 1124)
+        # does not contain.
+        x_ = num.arange(0, num.ceil(points[:,0].max()) + 1)
+        y_ = num.arange(0, num.ceil(points[:,1].max()) + 1)
 
         grid_x, grid_y = num.meshgrid(x_,y_)
         grid_z = num.zeros_like(grid_x)
@@ -411,15 +413,12 @@ class Vegetation_operator(Operator, object):
         points = num.vstack((grid_x.flatten() + easting_min,
                              grid_y.flatten() + northing_min,
                              grid_z.flatten())).T
-        
-        infile.close()
-        
+
         return points
-        
-        
-        
-        
-        
+
+
+
+
     def generic_asc2dem(self, name_in, name_out=None, quantity_name=None,
                                       use_cache=False,
                                       verbose=False):
@@ -458,14 +457,14 @@ class Vegetation_operator(Operator, object):
         kwargs = {'name_out': name_out, 'quantity_name': quantity_name, 'verbose': verbose}
 
         if use_cache is True:
-            from caching import cache
+            from anuga.caching import cache
             result = cache(self._generic_convert_dem_from_ascii2netcdf, name_in, kwargs,
                            dependencies=[name_in,
                                          name_in[:-4] + '.prj'],
                            verbose=verbose)
 
         else:
-            result = apply(self._generic_convert_dem_from_ascii2netcdf, [name_in], kwargs)
+            result = self._generic_convert_dem_from_ascii2netcdf(name_in, **kwargs)
 
         return result
 
@@ -480,7 +479,6 @@ class Vegetation_operator(Operator, object):
         for details.
         """
 
-        import os
         from anuga.file.netcdf import NetCDFFile
 
         root = name_in[:-4]
@@ -488,9 +486,8 @@ class Vegetation_operator(Operator, object):
         # Read Meta data
         if verbose: log.critical('Reading METADATA from %s' % (root + '.prj'))
 
-        metadatafile = open(root + '.prj')
-        metalines = metadatafile.readlines()
-        metadatafile.close()
+        with open(root + '.prj') as metadatafile:
+            metalines = metadatafile.readlines()
 
         L = metalines[0].strip().split()
         assert L[0].strip().lower() == 'projection'
@@ -527,48 +524,44 @@ class Vegetation_operator(Operator, object):
         if name_in[-4:] != '.asc':
             raise IOError('Input file %s should be of type .asc.' % name_in)
 
-        #Read DEM data
-        datafile = open(name_in)
-
+        # Read the DEM header. Only the first six lines are needed here, so
+        # the (potentially very large) grid itself is left on disk until
+        # loadtxt streams it in below.
         if verbose: log.critical('Reading raster from %s' % (name_in))
 
-        lines = datafile.readlines()
-        datafile.close()
+        with open(name_in) as datafile:
+            header = [next(datafile) for _ in range(6)]
 
-        if verbose: log.critical('Got %d lines' % len(lines))
-
-        ncols = int(lines[0].split()[1].strip())
-        nrows = int(lines[1].split()[1].strip())
+        ncols = int(header[0].split()[1].strip())
+        nrows = int(header[1].split()[1].strip())
 
         # Do cellsize (line 4) before line 2 and 3
-        cellsize = float(lines[4].split()[1].strip())
+        cellsize = float(header[4].split()[1].strip())
 
         # Checks suggested by Joaquim Luis
         # Our internal representation of xllcorner
         # and yllcorner is non-standard.
-        xref = lines[2].split()
+        xref = header[2].split()
         if xref[0].strip() == 'xllcorner':
             xllcorner = float(xref[1].strip()) # + 0.5*cellsize # Correct offset
         elif xref[0].strip() == 'xllcenter':
             xllcorner = float(xref[1].strip())
         else:
             msg = 'Unknown keyword: %s' % xref[0].strip()
-            raise Exception, msg
+            raise Exception(msg)
 
-        yref = lines[3].split()
+        yref = header[3].split()
         if yref[0].strip() == 'yllcorner':
             yllcorner = float(yref[1].strip()) # + 0.5*cellsize # Correct offset
         elif yref[0].strip() == 'yllcenter':
             yllcorner = float(yref[1].strip())
         else:
             msg = 'Unknown keyword: %s' % yref[0].strip()
-            raise Exception, msg
+            raise Exception(msg)
 
-        NODATA_value = int(float(lines[5].split()[1].strip()))
+        NODATA_value = int(float(header[5].split()[1].strip()))
 
-        assert len(lines) == nrows + 6
-
-        if name_out == None:
+        if name_out is None:
             netcdfname = name_in[:-4]+'.dem'
         else:
             netcdfname = name_out + '.dem'
@@ -609,11 +602,14 @@ class Vegetation_operator(Operator, object):
         elevation = fid.variables[quantity_name]
 
         #Store data
-        import numpy
+        with open(name_in) as datafile:
+            grid = num.loadtxt(datafile, skiprows=6)
 
-        datafile = open(name_in)
-        elevation[:,:] = numpy.loadtxt(datafile, skiprows=6)
-        datafile.close()
+        msg = ('Raster %s declares %d rows x %d cols but holds %s values.'
+               % (name_in, nrows, ncols, ' x '.join(str(n) for n in grid.shape)))
+        assert grid.shape == (nrows, ncols), msg
+
+        elevation[:,:] = grid
 
         fid.close()
 
@@ -624,7 +620,7 @@ class Vegetation_operator(Operator, object):
         so is parallel safe.
         """
         return True
-        
+
 
     def statistics(self):
 
